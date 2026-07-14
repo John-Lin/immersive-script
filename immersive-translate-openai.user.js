@@ -5,7 +5,7 @@
 // @supportURL   https://github.com/plateaukao/immersive-script/issues
 // @updateURL    https://github.com/plateaukao/immersive-script/raw/refs/heads/main/immersive-translate-openai.user.js
 // @downloadURL  https://github.com/plateaukao/immersive-script/raw/refs/heads/main/immersive-translate-openai.user.js
-// @version      0.6.1
+// @version      0.6.2
 // @description  Bilingual immersive web page translation via Google Translate, Microsoft Translator (both free, no key), the OpenAI API, or any OpenAI-compatible server
 // @author       Daniel Kao
 // @match        *://*/*
@@ -60,6 +60,7 @@
     hotkey: 'Alt+T',
     autoDomains: [],              // hostnames, suffix-matched ("example.com" covers "www.example.com")
     hiddenButtonDomains: [],      // hostnames where the floating button is hidden (suffix-matched)
+    hideButtonEverywhere: false,  // hide the floating button on all sites (hotkey/menu still work)
     debug: false,
   };
 
@@ -931,6 +932,8 @@
     { key: 'userPromptTemplate', label: 'User prompt override', type: 'textarea', openaiOnly: true,
       hint: 'Single-paragraph requests only. {{to}}, {{text}}. Empty = built-in.' },
     { key: 'autoDomains', label: 'Always-translate domains', type: 'textarea', list: true, hint: 'One hostname per line' },
+    { key: 'hideButtonEverywhere', label: 'Hide floating button on all sites', type: 'checkbox',
+      hint: 'The hotkey and userscript menu still work while the button is hidden' },
     { key: 'hiddenButtonDomains', label: 'Hide-button domains', type: 'textarea', list: true,
       hint: 'One hostname per line; the floating button is hidden on these sites' },
     { key: 'debug', label: 'Debug logging', type: 'checkbox' },
@@ -1089,10 +1092,12 @@
       }
     }
 
-    // The floating button is hidden on sites the user opted out of, and on pages
-    // already written in the target language (nothing to translate). The hotkey
-    // and userscript menu commands still work, so translation stays reachable.
+    // The floating button is hidden everywhere when the global toggle is on,
+    // on sites the user opted out of, and on pages already written in the
+    // target language (nothing to translate). The hotkey and userscript menu
+    // commands still work, so translation stays reachable.
     function shouldHideButton() {
+      if (S().hideButtonEverywhere) return true;
       const list = S().hiddenButtonDomains || [];
       if (list.some((d) => domainMatches(location.hostname, d))) return true;
       return pageLangIsTarget();
@@ -1355,6 +1360,12 @@
         UI.toast(`Floating button hidden for ${host}`);
       }
       Store.save({ hiddenButtonDomains: list }); // onChange refreshes button visibility
+    });
+    GM_registerMenuCommand('Hide floating button on all sites (on/off)', () => {
+      const hide = !S().hideButtonEverywhere;
+      UI.toast(hide ? 'Floating button hidden on all sites'
+                    : 'Floating button shown on all sites');
+      Store.save({ hideButtonEverywhere: hide }); // onChange refreshes button visibility
     });
     GM_registerMenuCommand('Settings', () => UI.openSettings());
   }

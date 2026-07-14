@@ -22,7 +22,7 @@ Inspired by the open-source [Immersive Translate userscript](https://greasyfork.
 - Rate limiting (5 req / 1.3 s), concurrency cap, retries with backoff, `Retry-After` support
 - Skips code blocks, `pre`, form controls, contenteditable, navigation, and already-Chinese text
 - Per-site auto-translate list, hotkey (`Alt+T` by default), draggable floating button (position remembered), GM menu commands
-- Smart floating button — hidden automatically on pages already in the target language (nothing to translate), and hideable per-site from the menu; the hotkey and menu commands keep working when it's hidden
+- Smart floating button — hidden automatically on pages already in the target language (nothing to translate), and hideable per-site or globally (all sites) from the menu or settings; the hotkey and menu commands keep working when it's hidden
 - Translation display styles: plain, faded, italic, dashed underline, dotted underline, wavy underline, or quote-style left border
 - E-ink friendly: no animations or transitions anywhere; the floating button stays completely static during translation, has a solid black border for readability, and dims after an idle timeout (both the delay and dimmed opacity are configurable)
 
@@ -48,6 +48,7 @@ Both are functionally identical and built from the same source (see [Build](#bui
 | Open settings | Right-click the floating button, or userscript menu → Settings |
 | Always translate a site | Userscript menu → "Always translate this site (on/off)" |
 | Hide the floating button on a site | Userscript menu → "Hide floating button on this site (on/off)" |
+| Hide the floating button everywhere | Userscript menu → "Hide floating button on all sites (on/off)", or the settings checkbox |
 | Move the floating button | Drag it anywhere; the position is saved |
 | Retry a failed paragraph | Click the red "翻譯失敗 — 點擊重試" line |
 
