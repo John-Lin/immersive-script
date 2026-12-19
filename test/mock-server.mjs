@@ -39,6 +39,26 @@ function chatResponse(content) {
   };
 }
 
+function responsesResponse(content) {
+  return {
+    id: 'resp_mock',
+    object: 'response',
+    status: 'completed',
+    model: 'mock',
+    output: [
+      { type: 'reasoning', id: 'rs_mock', summary: [] },
+      {
+        type: 'message',
+        id: 'msg_mock',
+        role: 'assistant',
+        status: 'completed',
+        content: [{ type: 'output_text', text: content, annotations: [] }],
+      },
+    ],
+    usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+  };
+}
+
 // Translate by prefixing each segment with 【譯】 so output is visually distinct.
 function fakeTranslate(text) {
   return '【譯】' + text;
@@ -63,7 +83,9 @@ const server = http.createServer((req, res) => {
     res.writeHead(204, CORS);
     return res.end();
   }
-  if (req.method !== 'POST' || !req.url.endsWith('/chat/completions')) {
+  const isChat = req.url.endsWith('/chat/completions');
+  const isResponses = req.url.endsWith('/responses');
+  if (req.method !== 'POST' || (!isChat && !isResponses)) {
     return reply(res, 404, { error: { message: `no route: ${req.method} ${req.url}` } });
   }
   let body = '';
@@ -85,13 +107,23 @@ const server = http.createServer((req, res) => {
     } catch {
       return reply(res, 400, { error: { message: 'invalid JSON body' } });
     }
-    const userMsg = [...(payload.messages || [])].reverse().find((m) => m.role === 'user');
-    if (!userMsg) return reply(res, 400, { error: { message: 'no user message' } });
+    let userText;
+    if (isResponses) {
+      if (typeof payload.input !== 'string') {
+        return reply(res, 400, { error: { message: 'no input string' } });
+      }
+      userText = payload.input;
+    } else {
+      const userMsg = [...(payload.messages || [])].reverse().find((m) => m.role === 'user');
+      if (!userMsg) return reply(res, 400, { error: { message: 'no user message' } });
+      userText = userMsg.content;
+    }
 
     if (MODE === 'slow') await new Promise((r) => setTimeout(r, 3000));
-    const content = buildContent(userMsg.content);
-    console.log(`[mock] ${payload.model} | ${userMsg.content.length} chars in | mode=${MODE}`);
-    reply(res, 200, chatResponse(content));
+    const content = buildContent(userText);
+    const route = isResponses ? '/responses' : '/chat/completions';
+    console.log(`[mock] ${route} ${payload.model} | ${userText.length} chars in | mode=${MODE}`);
+    reply(res, 200, isResponses ? responsesResponse(content) : chatResponse(content));
   });
 });
 

@@ -43,11 +43,13 @@
   const DEFAULTS = {
     schemaVersion: 1,
     engine: 'google',             // 'openai' | 'google' | 'bing'; default to free & keyless Google
-    apiBaseUrl: 'https://api.openai.com/v1', // full base incl. /v1; /chat/completions is appended
+    apiMode: 'chat',              // 'chat' (/chat/completions) | 'responses' (/responses)
+    apiBaseUrl: 'https://api.openai.com/v1', // full base incl. /v1; /chat/completions or /responses is appended
     apiKeys: '',                  // comma-separated; random rotation per request
     model: 'gpt-4o-mini',
     targetLang: 'zh-TW',
     temperature: null,            // null/empty = omit from request (lets model use its default)
+    reasoningEffort: 'none',      // '' = omit; 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
     systemPrompt: '',             // empty = built-in default; supports {{to}}
     userPromptTemplate: '',       // empty = built-in; single-paragraph requests only; {{to}}, {{text}}
     batchSize: 10,                // max segments per chat request (1 disables batching)
@@ -90,6 +92,22 @@
     { value: 'openai', label: 'OpenAI / compatible (needs API key)' },
     { value: 'google', label: 'Google Translate (free, no key)' },
     { value: 'bing', label: 'Microsoft Translator (free, no key)' },
+  ];
+
+  const API_MODE_OPTIONS = [
+    { value: 'chat', label: 'Chat Completions (/chat/completions)' },
+    { value: 'responses', label: 'Responses API (/responses)' },
+  ];
+
+  const REASONING_EFFORT_OPTIONS = [
+    { value: '', label: 'Model default (omit)' },
+    { value: 'none', label: 'none' },
+    { value: 'minimal', label: 'minimal' },
+    { value: 'low', label: 'low' },
+    { value: 'medium', label: 'medium' },
+    { value: 'high', label: 'high' },
+    { value: 'xhigh', label: 'xhigh' },
+    { value: 'max', label: 'max' },
   ];
 
   // Free engines want non-BCP-47 codes for Chinese (Bing by script, Google by
@@ -221,7 +239,7 @@
     const map = new Map();
     return {
       key(text) {
-        return `${S().engine}|${S().targetLang}|${S().model}|${text}`;
+        return `${S().engine}|${S().apiMode}|${S().reasoningEffort}|${S().targetLang}|${S().model}|${text}`;
       },
       get(text) {
         return map.get(this.key(text));
@@ -307,29 +325,71 @@
     return Number.isFinite(n) ? n : null;
   }
 
-  // One OpenAI-compatible chat completion. Returns the assistant message text.
-  async function chat(messages) {
-    const url = S().apiBaseUrl.replace(/\/+$/, '') + '/chat/completions';
+  async function openaiPost(path, body) {
+    const url = S().apiBaseUrl.replace(/\/+$/, '') + path;
     const key = pickKey();
     const headers = { 'Content-Type': 'application/json' };
     if (key) headers.Authorization = 'Bearer ' + key;
-    const body = { model: S().model, stream: false, messages };
-    const temp = parseOptionalNumber(S().temperature);
-    if (temp !== null) body.temperature = temp;
     const data = JSON.stringify(body);
-    log('request', url, messages);
+    log('request', url, body);
     const res = await request({ method: 'POST', url, headers, data });
     let json = null;
     try { json = JSON.parse(res.responseText); } catch (e) { /* handled below */ }
-    if (res.status === 200) {
-      const content = json && json.choices && json.choices[0] &&
-        json.choices[0].message && json.choices[0].message.content;
-      if (typeof content === 'string') return content;
-      throw new ApiError('parse', 200, 'unexpected response: ' + String(res.responseText).slice(0, 300));
-    }
+    if (res.status === 200) return { json, responseText: res.responseText };
     const msg = (json && json.error && json.error.message) ||
       String(res.responseText).slice(0, 300) || ('HTTP ' + res.status);
     throw httpError(res, msg, true);
+  }
+
+  async function chatCompletions(messages) {
+    const body = { model: S().model, stream: false, messages };
+    const temp = parseOptionalNumber(S().temperature);
+    if (temp !== null) body.temperature = temp;
+    if (S().reasoningEffort) body.reasoning_effort = S().reasoningEffort;
+    const { json, responseText } = await openaiPost('/chat/completions', body);
+    const content = json && json.choices && json.choices[0] &&
+      json.choices[0].message && json.choices[0].message.content;
+    if (typeof content === 'string') return content;
+    throw new ApiError('parse', 200, 'unexpected response: ' + String(responseText).slice(0, 300));
+  }
+
+  async function responsesApi(messages) {
+    const systemMsg = messages.find((m) => m.role === 'system');
+    const userMsg = messages.find((m) => m.role === 'user');
+    const body = {
+      model: S().model,
+      input: userMsg ? userMsg.content : '',
+      stream: false,
+      store: false,
+    };
+    if (systemMsg && systemMsg.content) body.instructions = systemMsg.content;
+    const temp = parseOptionalNumber(S().temperature);
+    if (temp !== null) body.temperature = temp;
+    if (S().reasoningEffort) body.reasoning = { effort: S().reasoningEffort };
+    const { json, responseText } = await openaiPost('/responses', body);
+    if (json && json.status === 'incomplete') {
+      const reason = json.incomplete_details && json.incomplete_details.reason;
+      throw new ApiError('parse', 200, 'incomplete response' + (reason ? ': ' + reason : ''));
+    }
+    const parts = [];
+    if (json && Array.isArray(json.output)) {
+      for (const item of json.output) {
+        if (item && item.type === 'message' && Array.isArray(item.content)) {
+          for (const part of item.content) {
+            if (part && part.type === 'output_text' && typeof part.text === 'string') {
+              parts.push(part.text);
+            }
+          }
+        }
+      }
+    }
+    if (parts.length) return parts.join('');
+    throw new ApiError('parse', 200, 'unexpected response: ' + String(responseText).slice(0, 300));
+  }
+
+  // One OpenAI-compatible request (Chat Completions or Responses API). Returns the assistant text.
+  function chat(messages) {
+    return S().apiMode === 'responses' ? responsesApi(messages) : chatCompletions(messages);
   }
 
   // Each engine: translate(texts) -> Promise<string[]> aligned to texts, throwing
@@ -919,6 +979,8 @@
   const SETTING_FIELDS = [
     { key: 'engine', label: 'Translation engine', type: 'select', options: ENGINE_OPTIONS,
       hint: 'Google and Microsoft are free and need no key. OpenAI needs an API key (or a compatible server URL).' },
+    { key: 'apiMode', label: 'API mode', type: 'select', options: API_MODE_OPTIONS, openaiOnly: true,
+      hint: 'Chat Completions uses /chat/completions; Responses API uses /responses (with store: false).' },
     { key: 'apiBaseUrl', label: 'API Base URL', type: 'text', openaiOnly: true,
       hint: 'OpenAI-compatible base, including /v1 (e.g. http://localhost:8787/v1)' },
     { key: 'apiKeys', label: 'API Key(s)', type: 'password', openaiOnly: true,
@@ -928,6 +990,9 @@
     { key: 'temperature', label: 'Temperature', type: 'number', step: '0.1', min: '0', max: '2', optional: true,
       placeholder: 'Model default', openaiOnly: true,
       hint: 'Leave empty to omit (recommended for GPT-5 / reasoning models)' },
+    { key: 'reasoningEffort', label: 'Reasoning effort', type: 'select', options: REASONING_EFFORT_OPTIONS,
+      openaiOnly: true,
+      hint: 'Default: none. Choose "Model default (omit)" for non-reasoning models such as gpt-4o-mini.' },
     { key: 'batchSize', label: 'Batch size', type: 'number', min: '1', max: '50', openaiOnly: true,
       hint: 'Paragraphs per request; 1 disables batching' },
     { key: 'maxConcurrent', label: 'Max concurrent requests', type: 'number', min: '1', max: '8', openaiOnly: true,

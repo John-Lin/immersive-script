@@ -35,12 +35,18 @@ with sync_playwright() as p:
     page = browser.new_page()
     logs = []
     chat_payloads = []
+    responses_payloads = []
     page.on('console', lambda m: logs.append(m.text))
-    page.on('request', lambda r: (
-        chat_payloads.append(json.loads(r.post_data))
-        if r.method == 'POST' and r.url.endswith('/chat/completions') and r.post_data
-        else None
-    ))
+
+    def capture_request(r):
+        if r.method != 'POST' or not r.post_data:
+            return
+        if r.url.endswith('/chat/completions'):
+            chat_payloads.append(json.loads(r.post_data))
+        elif r.url.endswith('/responses'):
+            responses_payloads.append(json.loads(r.post_data))
+
+    page.on('request', capture_request)
     page.goto(HARNESS)
 
     # --- button rests dimmed by default (harness idleDimOpacity=0.25), no interaction yet ---
@@ -60,6 +66,8 @@ with sync_playwright() as p:
           len([t for t in texts if t.startswith('【譯】')]) == 5)
     check('default OpenAI request omits temperature',
           len(chat_payloads) > 0 and all('temperature' not in p for p in chat_payloads))
+    check('default Chat Completions request sends reasoning_effort=none',
+          len(chat_payloads) > 0 and all(p.get('reasoning_effort') == 'none' for p in chat_payloads))
     check('translation text matches source (t1)',
           page.text_content('#t1 .imtx-translation') ==
           '【譯】The first English paragraph that is comfortably longer than the minimum text length threshold.')
@@ -145,6 +153,68 @@ with sync_playwright() as p:
           saved_clear.get('temperature') is None and
           len(chat_payloads) > before_clear and
           'temperature' not in chat_payloads[-1])
+
+    # --- settings UI: Responses API mode and reasoningEffort ---
+    before_resp = len(responses_payloads)
+    page.evaluate("""() => {
+        window.__imtxShadow.querySelector('#f-apiMode').value = 'responses';
+        window.__imtxShadow.querySelector('#test').click();
+    }""")
+    page.wait_for_function(
+        "window.__imtxShadow.querySelector('#test-result').classList.contains('ok')", timeout=10000)
+    rp = responses_payloads[-1] if len(responses_payloads) > before_resp else {}
+    check('Responses API test sends /v1/responses with store=false, stream=false, instructions, input, reasoning.effort=none, no temperature',
+          len(responses_payloads) > before_resp and
+          rp.get('store') is False and
+          rp.get('stream') is False and
+          isinstance(rp.get('instructions'), str) and len(rp['instructions']) > 0 and
+          'Hello, world!' in rp.get('input', '') and
+          rp.get('reasoning') == {'effort': 'none'} and
+          'temperature' not in rp)
+    check('Responses API test parses output_text past leading reasoning item',
+          '【譯】Hello, world!' in page.evaluate(
+              "window.__imtxShadow.querySelector('#test-result').textContent"))
+    page.evaluate("window.__imtxShadow.querySelector('#close').click()")
+
+    # --- actual DOM paragraph translation via Responses API ---
+    before_resp_dom = len(responses_payloads)
+    page.evaluate("""() => {
+        const p = document.createElement('p');
+        p.id = 'dyn-resp';
+        p.textContent = 'A paragraph translated through the OpenAI Responses API endpoint with multi-item output.';
+        document.getElementById('dyn-target').appendChild(p);
+    }""")
+    page.wait_for_function(
+        "document.querySelector('#dyn-resp .imtx-translation') !== null && "
+        "document.querySelector('#dyn-resp').dataset.imtxState === 'done'", timeout=10000)
+    check('DOM paragraph translated via Responses API',
+          len(responses_payloads) > before_resp_dom and
+          page.text_content('#dyn-resp .imtx-translation') ==
+          '【譯】A paragraph translated through the OpenAI Responses API endpoint with multi-item output.')
+
+    # --- omitting reasoningEffort ('') omits reasoning / reasoning_effort on both APIs ---
+    page.evaluate("window.__imtxBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))")
+    before_resp_omit = len(responses_payloads)
+    page.evaluate("""() => {
+        window.__imtxShadow.querySelector('#f-reasoningEffort').value = '';
+        window.__imtxShadow.querySelector('#test').click();
+    }""")
+    page.wait_for_function(
+        "window.__imtxShadow.querySelector('#test-result').classList.contains('ok')", timeout=10000)
+    check('empty reasoningEffort omits reasoning in Responses API payload',
+          len(responses_payloads) > before_resp_omit and
+          'reasoning' not in responses_payloads[-1])
+
+    before_chat_omit = len(chat_payloads)
+    page.evaluate("""() => {
+        window.__imtxShadow.querySelector('#f-apiMode').value = 'chat';
+        window.__imtxShadow.querySelector('#test').click();
+    }""")
+    page.wait_for_function(
+        "window.__imtxShadow.querySelector('#test-result').classList.contains('ok')", timeout=10000)
+    check('empty reasoningEffort omits reasoning_effort in Chat Completions payload',
+          len(chat_payloads) > before_chat_omit and
+          'reasoning_effort' not in chat_payloads[-1])
     page.evaluate("window.__imtxShadow.querySelector('#close').click()")
 
     # --- toggle off hides instantly, toggle on restores from DOM (no re-request) ---
